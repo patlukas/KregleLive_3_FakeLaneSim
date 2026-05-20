@@ -10,6 +10,7 @@ from datetime import datetime
 
 
 COM_PORT = "COM2"
+COM_PORT_2 = "COM8"
 APP_VERSION = "1.0.5"
 INTERVAL = 0.001
 running = True
@@ -19,21 +20,21 @@ def clear_console():
     subprocess.call('clear' if os.name == 'posix' else 'cls', shell=True)
     print(f"Port: {COM_PORT}\t\tBaudrate: 9600\t\tInterwał wiadomości: {INTERVAL}s\n")
 
-def init_serial_port():
-    global COM_PORT
+def init_serial_port(default_port):
     while True:
+        port = default_port
         try:
-            COM_PORT = input(f"Podaj numer portu COM (domyslnie {COM_PORT}): ") or COM_PORT
+            port = input(f"Podaj numer portu COM (domyslnie {default_port}): ") or default_port
             ser = serial.Serial(
-                port=COM_PORT,
+                port=port,
                 baudrate=9600,
                 timeout=1
             )
-            return ser
+            return ser, port
         except serial.serialutil.SerialException:
-            print(f"\033[41mPort {COM_PORT} jest zajęty, wybierz inny\033[0m")
+            print(f"\033[41mPort {port} jest zajęty, wybierz inny\033[0m")
         except EOFError:
-            return None
+            return None, port
 
 def print_stat(nr_sent, all_to_send, elapsed_time, color, finished=False):
     nr_sent += 1
@@ -101,6 +102,8 @@ def generate_new_throw(lane_state):
     return 0
 
 def interactive_mode(serial_port):
+    list_scenario = get_template_files("scenario")
+    mode = choose_interactive_mode(list_scenario)
     global running_loop
     running_loop = True
     lane_state = []
@@ -116,6 +119,15 @@ def interactive_mode(serial_port):
             "total_sum": b"000",
             "empty_throw": b"000"
         })
+    ii = 0
+    iii = [
+        [b"000", b"001"], [b"000", b"001"], [b"000", b"001"], [b"000", b"001"], [b"000", b"001"],
+        [b"000", b"001"], [b"000", b"001"], [b"000", b"001"], [b"000", b"001"], [b"000", b"001"],
+        [b"000", b"001"], [b"000", b"001"], [b"000", b"001"], [b"000", b"001"], [b"000", b"000"],
+        [b"000", b"000"], [b"000", b"000"], [b"000", b"000"], [b"000", b"000"], [b"001", b"001"],
+        [b"001", b"001"], [b"001", b"001"], [b"002", b"001"], [b"002", b"001"], [b"002", b"001"],
+        [b"000", b"001"], [b"002", b"001"], [b"003", b"001"], [b"000", b"001"], [b"100", b"001"]
+    ]
     while True:
         if not running or not running_loop:
             break
@@ -149,8 +161,27 @@ def interactive_mode(serial_port):
                         lane_sum = l["lane_sum"]
                         total_sum = l["total_sum"]
                         empty_throw = l["empty_throw"]
-                        body = b"w" + throw + throw_result + lane_sum + total_sum + b"000" + empty_throw + lane_time + b"000000"
+                        next_layout = iii[ii][0]
+                        beaten_pin = iii[ii][1]
+                        body = b"w" + throw + throw_result + lane_sum + total_sum + next_layout + empty_throw + lane_time + beaten_pin + b"000"
+                        ii = (ii + 1) % len(iii)
             elif msg[4:6] == b"IG":
+                # if msg[15:18] == b"000":
+                #     lane_state[lane_number] = {
+                #         "throw_limit": int(msg[6:9], 16) + int(msg[9:12], 16),
+                #         "time": msg[12:15],
+                #         "mode": 2,
+                #         "throw": b"000",
+                #         "throw_result": b"000",
+                #         "lane_sum": b"000",
+                #         "total_sum": b"111",
+                #         "empty_throw": msg[18:21]
+                #     }
+                #     msg_sent = send_msg(serial_port, head + body)
+                #     print(f"{datetime.now().strftime("%H:%M:%S %f")[:-3]} | \t<-- {msg} \t | --> {msg_sent}")
+                #     msg_sent = send_msg(serial_port, head + b'k0000000001110000000731EF000')
+                #     print(f"{datetime.now().strftime("%H:%M:%S %f")[:-3]} | \t<-- {msg} \t | --> {msg_sent}")
+                #     continue
                 lane_state[lane_number] = {
                     "throw_limit": int(msg[6:9], 16) + int(msg[9:12], 16),
                     "time": msg[12:15],
@@ -182,6 +213,8 @@ def interactive_mode(serial_port):
                 body = lane_state[lane_number]["time"]
             elif msg[4:5] == b"T":
                 body = lane_state[lane_number]["time"]
+            elif msg[4:5] == b"Z":
+                body = msg[5:32]
             else:
                 print(f"{datetime.now().strftime("%H:%M:%S %f")[:-3]} | \t[????????????????????????????????????????????]: {msg}")
                 continue
@@ -193,6 +226,26 @@ def get_check_sum(message: bytes) -> bytes:
     for x in message:
         sum_ascii += x
     return bytes(hex(sum_ascii).split("x")[-1].upper()[-2:], 'utf-8')
+
+def choose_interactive_mode(list_options):
+    print(f"\033[36m[0]\tAutomat")
+    for i, option in enumerate(list_options):
+        print(f"\033[34m[{i + 1}]\t{option}")
+    a = input("\033[0mWybierz numer szablonu: ")
+    print("\n")
+    try:
+        a_int = int(a)
+        if a_int == 0:
+            return 0
+        name = list_options[a_int - 1]
+        clear_console()
+        print(f"Wybrano szablon: \033[42m{name}\033[0m")
+        return name
+    except EOFError:
+        raise EOFError
+    except Exception:
+        print("\033[41mWystąpił błąd\033[0m")
+        return None
 
 def choose_options(list_options):
     global INTERVAL
@@ -242,9 +295,10 @@ def exit_handler(signal_received, frame):
         running = False
 
 def main():
+    global COM_PORT
     subprocess.call('clear' if os.name == 'posix' else 'cls', shell=True)
     signal.signal(signal.SIGINT, exit_handler)
-    serial_port = init_serial_port()
+    serial_port, COM_PORT = init_serial_port(COM_PORT)
     if serial_port is None:
         return
     list_templates = get_template_files()
